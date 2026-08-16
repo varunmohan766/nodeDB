@@ -15,7 +15,6 @@ Start Login
 POST /api/testResto/login
 =================================================================================*/
 router.post('/login', async (req, res) => {
-
     try {
 
         const { username, password } = req.body;
@@ -155,7 +154,6 @@ async function getOrderDetails(status) {
 }
 
 async function getStockList() {
-    // console.log("status:", status);
     let query = `
         SELECT 
             id, FoodItem, Quantity, Status, category, price, description, veg_nonveg
@@ -163,50 +161,14 @@ async function getStockList() {
         `;
     const params = [];
     const conditions = [];
-
-        
-    /*if (status) {
-        if (Array.isArray(status)) {
-            // Multiple statuses → use IN
-            conditions.push(`o.order_status IN (${status.map(() => '?').join(',')})`);
-            params.push(...status);
-        } else {
-            // Single status → use =
-            conditions.push('o.order_status = ?');
-            params.push(status);
-        }
-    }
-
-    if (conditions.length > 0) {
-        query += ' WHERE ' + conditions.join(' AND ');
-    }*/
-
     const [rows] = await pool.execute(query);
 
     if (rows.length === 0) {
         return rows;
     }
 
-        // Group rows into parent-child JSON
     const stockArray = [];
     rows.forEach(r => {
-        // if (!ordersMap[r.order_id]) {
-        //     ordersMap[r.order_id] = {
-        //         id: r.order_id,
-        //         customerName: r.customer_name,
-        //         mobile: r.mobile_number,
-        //         status: r.order_status,
-        //         source: r.order_source,
-        //         paymentStatus: r.payment_status,
-        //         address: r.address,
-        //         items: [],
-        //         totalAmount: 0
-        //     };
-        // }
-
-        // const itemTotal = r.price * r.quantity;
-        // ordersMap[r.order_id].totalAmount += itemTotal;
-// id, FoodItem, Quantity, Status, category, price, description, veg_nonveg
         stockArray.push({
             id: r.id,
             Name: r.FoodItem,
@@ -219,7 +181,6 @@ async function getStockList() {
         });
     });
 
-    // const orders = Object.values(ordersMap);
     return stockArray;
 }
 /*================================================================================
@@ -257,7 +218,7 @@ router.get('/orderDetails', authenticateToken, async (req, res) => {
 Start statusUpdate
 PUT /api/testResto/statusUpdate/:id
 =================================================================================*/
-router.put('/orderDetails/:id',authenticateToken, async (req, res) => {
+router.put('/statusUpdate/:id',authenticateToken, async (req, res) => {
     try {
 
         const { status } = req.body;// for update status value
@@ -291,6 +252,32 @@ router.put('/orderDetails/:id',authenticateToken, async (req, res) => {
 //======================== End statusUpdate =============================================
 
 /*================================================================================
+Start updateIsReady
+PUT /api/testResto/updateIsReady/:id
+=================================================================================*/
+router.put('/updateIsReady/:id',authenticateToken, async (req, res) => {
+    try {
+
+        const { isReady } = req.body;
+        const id = req.params.id;
+
+        const [result] = await pool.execute(
+            'UPDATE order_child SET isReady = ? WHERE item_id = ?',
+            [isReady, id]
+        );
+
+        res.json({
+            success: true,
+            rowsAffected: result.affectedRows
+        });
+
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+//======================== End updateIsReady =============================================
+
+/*================================================================================
 Start orderItemBatch
 PUT /api/testResto/orderItemBatch/:id
 create, update, delete --> Save order Item in DB using batch
@@ -309,19 +296,15 @@ router.put('/orderItemBatch/:id',authenticateToken, async (req, res) => {
                 "SELECT quantity FROM inventory WHERE id = ?",
                 [item.inventory_id]
             );
-
-            if (!stock || stock.quantity < item.qty) {
-                throw new Error(`Insufficient stock for ${item.name}, available stock quantity${stock.quantity}`);
+            let stockQty = stock[0].Quantity;
+            if (!stock || stockQty < item.qty) {
+                throw new Error(`Insufficient stock for ${item.name}, available stock quantity${stockQty}`);
             }
 
             await connection.execute(
                 "INSERT INTO order_child (food_items, quantity, price, isReady, order_id, inventory_id) VALUES (?, ?, ?, ?, ?, ?)",
                 [item.name, item.qty, item.price, item.isReady, id, item.inventory_id]
             );
-            // await connection.query(
-            //     "INSERT INTO order_items (food_items, quantity, price, total, isReady) VALUES (?, ?, ?, ?, ?)",
-            //     [item.name, item.qty, item.price, item.total, item.isReady]
-            // );
 
             await connection.execute(
                 "UPDATE inventory SET quantity = quantity - ? WHERE id = ?",
@@ -344,27 +327,28 @@ router.put('/orderItemBatch/:id',authenticateToken, async (req, res) => {
             const oldQty = parseInt(oldRows[0].quantity, 10);
             const newQty = parseInt(item.qty, 10);
             const diff = newQty - oldQty;
+            
+            // console.log("diff:", diff);
+            // Need more stock → check availability
+            const [stock] = await connection.execute(
+                "SELECT Quantity FROM inventory WHERE id = ?",
+                [item.inventory_id]
+            );            
 
             if (diff > 0) {
-                // Need more stock → check availability
-                const [stock] = await connection.execute(
-                    "SELECT quantity FROM inventory WHERE id = ?",
-                    [item.inventory_id]
-                );
-
-                if (!stock || stock.quantity < diff) {
-                    throw new Error(`Insufficient stock for ${item.name}, available quantity ${stock.quantity}`);
+                let stockQty = stock[0].Quantity;
+                if (!stock || stockQty < diff) {
+                    throw new Error(`Insufficient stock for ${item.name}, available quantity ${stockQty}`);
                 }
-
                 // Reduce stock
                 await connection.execute(
-                    "UPDATE inventory SET quantity = quantity - ? WHERE id = ?",
+                    "UPDATE inventory SET Quantity = Quantity - ? WHERE id = ?",
                     [diff, item.inventory_id]
                 );
             } else if (diff < 0) {
                 // Quantity reduced → restore stock
                 await connection.execute(
-                    "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
+                    "UPDATE inventory SET Quantity = Quantity + ? WHERE id = ?",
                     [Math.abs(diff), item.inventory_id]
                 );
             }
@@ -383,20 +367,20 @@ router.put('/orderItemBatch/:id',authenticateToken, async (req, res) => {
                 "SELECT inventory_id, quantity FROM order_child WHERE item_id = ?",
                 [item.id]
             );
-
             if (deleted) {
                 await connection.execute("DELETE FROM order_child WHERE item_id = ?", [item.id]);
 
                 // restore stock
                 await connection.execute(
-                    "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
-                    [deleted.quantity, deleted.inventory_id]
+                    "UPDATE inventory SET Quantity = Quantity + ? WHERE id = ?",
+                    [deleted[0].quantity, deleted[0].inventory_id]
                 );
             }
                         
         }
-        const orders = await getOrderDetails(FormattedStatus);
         await connection.commit();
+        const orders = await getOrderDetails(FormattedStatus);
+        
         res.status(200).json({
             success: true,
             message: "Batch operation completed successfully",
@@ -491,69 +475,48 @@ router.put('/stockBatch',authenticateToken, async (req, res) => {
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
-        // CREATE
+        // CREATE in parallel
+        if (create?.length) {
+            await Promise.all(
+            create.map(item =>
+                connection.execute(
+                    "INSERT INTO inventory (FoodItem, Quantity, Status, category, price, description, veg_nonveg) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [item.Name, item.Quantity, item.Status, item.category, item.Price, item.Description, item.veg_nonveg]
+                )
+            )
+            );
+        }
+
+        // UPDATE in parallel
+        if (update?.length) {
+            await Promise.all(
+            update.map(item =>
+                connection.execute(
+                    "UPDATE inventory SET FoodItem = ?, Quantity = ?, Status = ?, category = ?, price = ?, description = ?, veg_nonveg = ? WHERE id = ?",
+                    [item.Name, item.Quantity, item.Status, item.category, item.Price, item.Description, item.veg_nonveg, item.id]
+                )
+            )
+            );
+        }
+
+        // DELETE in parallel
+        if (del?.length) {
+            await Promise.all(
+            del.map(item =>
+                connection.execute("DELETE FROM inventory WHERE id = ?", [item.id])
+            )
+            );
+        }
+        /*// CREATE
         for (const item of create) {
-            // const [stock] = await connection.execute(
-            //     "SELECT quantity FROM inventory WHERE id = ?",
-            //     [item.inventory_id]
-            // );
-
-            // if (!stock || stock.quantity < item.qty) {
-            //     throw new Error(`Insufficient stock for ${item.name}, available stock quantity${stock.quantity}`);
-            // }
-
-            await connection.execute(
+             await connection.execute(
                 "INSERT INTO inventory (FoodItem, Quantity, Status, category, price, description, veg_nonveg) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [item.Name, item.Quantity, item.Status, item.category, item.Price, item.Description, item.veg_nonveg]
-            );
-
-            // await connection.execute(
-            //     "UPDATE inventory SET quantity = quantity - ? WHERE id = ?",
-            //     [item.qty, item.inventory_id]
-            // );            
+            );           
         }
 
         // UPDATE
         for (const item of update) {
-            // Get the old order record
-            // const [oldRows] = await connection.execute(
-            //     "SELECT quantity FROM order_child WHERE item_id = ?",
-            //     [item.id]
-            // );
-
-            // if (!oldRows || oldRows.length === 0) {
-            //     throw new Error(`Order item ${item.id} or ${item.name} not found`);
-            // }
-
-            // const oldQty = parseInt(oldRows[0].quantity, 10);
-            // const newQty = parseInt(item.qty, 10);
-            // const diff = newQty - oldQty;
-
-            // if (diff > 0) {
-            //     // Need more stock → check availability
-            //     const [stock] = await connection.execute(
-            //         "SELECT quantity FROM inventory WHERE id = ?",
-            //         [item.inventory_id]
-            //     );
-
-            //     if (!stock || stock.quantity < diff) {
-            //         throw new Error(`Insufficient stock for ${item.name}, available quantity ${stock.quantity}`);
-            //     }
-
-            //     // Reduce stock
-            //     await connection.execute(
-            //         "UPDATE inventory SET quantity = quantity - ? WHERE id = ?",
-            //         [diff, item.inventory_id]
-            //     );
-            // } else if (diff < 0) {
-            //     // Quantity reduced → restore stock
-            //     await connection.execute(
-            //         "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
-            //         [Math.abs(diff), item.inventory_id]
-            //     );
-            // }
-
-            // Finally update the order item
             await connection.execute(
                 "UPDATE inventory SET FoodItem = ?, Quantity = ?, Status = ?, category = ?, price = ?, description = ?, veg_nonveg = ? WHERE id = ?",
                 [item.Name, item.Quantity, item.Status, item.category, item.Price, item.Description, item.veg_nonveg, item.id]
@@ -563,26 +526,12 @@ router.put('/stockBatch',authenticateToken, async (req, res) => {
         // DELETE
         for (const item of del) {
             await connection.execute("DELETE FROM inventory WHERE id = ?", [item.id]);
-
-            // const [deleted] = await connection.execute(
-            //     "SELECT inventory_id, quantity FROM order_child WHERE item_id = ?",
-            //     [item.id]
-            // );
-
-            // if (deleted) {
-            //     await connection.execute("DELETE FROM order_child WHERE item_id = ?", [item.id]);
-
-            //     // restore stock
-            //     await connection.execute(
-            //         "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
-            //         [deleted.quantity, deleted.inventory_id]
-            //     );
-            // }
-                        
-        }
+        }*/
+       await connection.commit();
         const stock = await getStockList();
+        
         console.error("Stock:", stock);
-        await connection.commit();
+        
         res.status(200).json({
             success: true,
             message: "Batch operation completed successfully",
